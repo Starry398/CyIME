@@ -2,6 +2,7 @@
 """Starry 补丁：
 1) 新增两个「浅色取自 A、深色取自 B」的混合主题
    柔和蓝 · 莫奈深色 / 白色 · iOS 渐变深色
+   白色那一组的浅色必须是黑白的浅色（纯浅底），不能跟著 iOS 渐变的浅色渐变。
 2) release 构建在离线翻译库缺失时降级而不是硬失败
 
 只在 CI 工作区做精确文本插入，不改上游源码；锚点不中即退出非 0。
@@ -54,8 +55,9 @@ ADDITION = '''    /** 浅色取自 light、深色取自 dark 的混合主题；�
         const val SOFT_BLUE_MONET = "soft_blue_monet_dark"
         const val WHITE_IOS = "white_ios_dark"
 
-        fun build(id: String, name: String, light: KeyboardColorScheme, dark: KeyboardColorScheme) =
-            light.copy(
+        fun build(id: String, name: String, light: KeyboardColorScheme, dark: KeyboardColorScheme): KeyboardColorScheme {
+            val iosGradient = dark.keyboardBackground?.takeIf { it.type == "gradient" }
+            return light.copy(
                 id = id,
                 name = name,
                 specialKeyDark = dark.specialKeyDark,
@@ -72,10 +74,22 @@ ADDITION = '''    /** 浅色取自 light、深色取自 dark 的混合主题；�
                 candidateTextColorDark = dark.candidateTextColorDark,
                 candidateSelectedTextColorDark = dark.candidateSelectedTextColorDark,
                 dividerColorDark = dark.dividerColorDark,
-                keyboardBackground = dark.keyboardBackground ?: light.keyboardBackground,
+                // iOS 渐变：深色用它的 colorsDark，浅色必须回到母题的中性浅底（两段同色 = 纯色），
+                // 否则浅色会跟着 iOS 渐变的淡蓝粉色走，看起来就是“iOS 渐变”而不是“黑白”。
+                keyboardBackground = when {
+                    iosGradient != null -> com.kingzcheung.xime.settings.BackgroundConfig(
+                        type = "gradient",
+                        angle = iosGradient.angle,
+                        // PureBlackTheme.keyboardBgLight = #E8E8EA
+                        colors = listOf(0xE8E8EAL, 0xE8E8EAL),
+                        colorsDark = iosGradient.colorsDark,
+                    )
+                    else -> dark.keyboardBackground ?: light.keyboardBackground
+                },
                 keyBackground = dark.keyBackground ?: light.keyBackground,
                 candidateBarBackground = dark.candidateBarBackground ?: light.candidateBarBackground,
             )
+        }
     }
 
     /** 把混合主题紧跟各自的浅色母题；莫奈不存在（Android 12 以下）时只跳过柔和蓝那一个。 */
@@ -121,15 +135,16 @@ vm = replace_once(
 )
 VM.write_text(vm, encoding="utf-8")
 
-# 5) release 构建：离线翻译库在上游缺失时降级为警告（debug 本来就不检查）
-ot = OT.read_text(encoding="utf-8")
-ot = replace_once(
-    ot,
-    '                    check(!release) { "offline translation library $abi unavailable or SHA-256 mismatch: $name" }',
-    '                    // starry: upstream 未上传该预编译库，release 不再硬失败，仅该 ABI 无离线翻译\n'
-    '                    if (release) logger.warn("starry: offline translation disabled on $abi ($name missing upstream)")',
-    "offline-translate-release",
-)
-OT.write_text(ot, encoding="utf-8")
+# 5) release 构建：离线翻译库在上游缺失时降级为警告
+if OT.exists():
+    ot = OT.read_text(encoding="utf-8")
+    ot = replace_once(
+        ot,
+        '                    check(!release) { "offline translation library $abi unavailable or SHA-256 mismatch: $name" }',
+        '                    // starry: upstream 未上传该预编译库，release 不再硬失败，仅该 ABI 无离线翻译\n'
+        '                    if (release) logger.warn("starry: offline translation disabled on $abi ($name missing upstream)")',
+        "offline-translate-release",
+    )
+    OT.write_text(ot, encoding="utf-8")
 
 print(f"[OK] patched: {KT.name}, {VM.name}, {OT.name}")
