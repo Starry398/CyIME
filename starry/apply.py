@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Starry 补丁：
 1) 新增两个「浅色取自 A、深色取自 B」的混合主题
-   柔和蓝 · 莫奈深色 / 白色 · iOS 渐变深色
-   白色那一组的浅色必须是黑白的浅色（纯浅底），不能跟著 iOS 渐变的浅色渐变。
+   柔和蓝 · 莫奈深色 / 白色 · iOS 渐变深色（深色不带渐变，纯黑底）
 2) release 构建在离线翻译库缺失时降级而不是硬失败
 
 只在 CI 工作区做精确文本插入，不改上游源码；锚点不中即退出非 0。
@@ -55,9 +54,8 @@ ADDITION = '''    /** 浅色取自 light、深色取自 dark 的混合主题；�
         const val SOFT_BLUE_MONET = "soft_blue_monet_dark"
         const val WHITE_IOS = "white_ios_dark"
 
-        fun build(id: String, name: String, light: KeyboardColorScheme, dark: KeyboardColorScheme): KeyboardColorScheme {
-            val iosGradient = dark.keyboardBackground?.takeIf { it.type == "gradient" }
-            return light.copy(
+        fun build(id: String, name: String, light: KeyboardColorScheme, dark: KeyboardColorScheme): KeyboardColorScheme =
+            light.copy(
                 id = id,
                 name = name,
                 specialKeyDark = dark.specialKeyDark,
@@ -74,22 +72,12 @@ ADDITION = '''    /** 浅色取自 light、深色取自 dark 的混合主题；�
                 candidateTextColorDark = dark.candidateTextColorDark,
                 candidateSelectedTextColorDark = dark.candidateSelectedTextColorDark,
                 dividerColorDark = dark.dividerColorDark,
-                // iOS 渐变：深色用它的 colorsDark，浅色必须回到母题的中性浅底（两段同色 = 纯色），
-                // 否则浅色会跟着 iOS 渐变的淡蓝粉色走，看起来就是“iOS 渐变”而不是“黑白”。
-                keyboardBackground = when {
-                    iosGradient != null -> com.kingzcheung.xime.settings.BackgroundConfig(
-                        type = "gradient",
-                        angle = iosGradient.angle,
-                        // PureBlackTheme.keyboardBgLight = #E8E8EA
-                        colors = listOf(0xE8E8EAL, 0xE8E8EAL),
-                        colorsDark = iosGradient.colorsDark,
-                    )
-                    else -> dark.keyboardBackground ?: light.keyboardBackground
-                },
-                keyBackground = dark.keyBackground ?: light.keyBackground,
-                candidateBarBackground = dark.candidateBarBackground ?: light.candidateBarBackground,
+                // 不把来源主题的背景（iOS 渐变、图片）带过来：深色直接用 keyboardBgDark，
+                // 浅色保持母题原样。白色 · iOS 渐变深色 = 黑白浅色 + 纯黑底/灰键。
+                keyboardBackground = null,
+                keyBackground = null,
+                candidateBarBackground = null,
             )
-        }
     }
 
     /** 把混合主题紧跟各自的浅色母题；莫奈不存在（Android 12 以下）时只跳过柔和蓝那一个。 */
@@ -109,7 +97,7 @@ ADDITION = '''    /** 浅色取自 light、深色取自 dark 的混合主题；�
         themes.firstOrNull { it.id == TransparentGlassTheme.ID }?.let { ios ->
             insertAfter(
                 PureBlackTheme.ID,
-                StarryBlends.build(StarryBlends.WHITE_IOS, "白色 · iOS 渐变深色", PureBlackTheme.create(), ios),
+                StarryBlends.build(StarryBlends.WHITE_IOS, "白色 · iOS 深色", PureBlackTheme.create(), ios),
             )
         }
         return result
