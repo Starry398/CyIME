@@ -161,9 +161,12 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_REPO: ${{ github.repository }}
           UPSTREAM_REF: ${{ steps.resolve.outputs.ref }}
         run: |
           TAG="starry-$UPSTREAM_REF-$(date -u +%Y%m%d-%H%M)"
+          echo "publishing $TAG to $TARGET_REPO"
           gh release create "$TAG" app/build/outputs/apk/release/*.apk \
+            --repo "$TARGET_REPO" \
             --title "CyIME $UPSTREAM_REF Starry ($TAG)" \
             --notes "Base: upstream $UPSTREAM_REF. Themes: +柔和蓝·莫奈深色, +白色·iOS 深色（纯黑底）. Release build, arm64 only, fork key."
