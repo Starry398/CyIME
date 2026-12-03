@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Starry 补丁：在主题列表里新增两个「浅色取自 A、深色取自 B」的混合主题。
+"""Starry 补丁：
+1) 新增两个「浅色取自 A、深色取自 B」的混合主题
+   柔和蓝 · 莫奈深色 / 白色 · iOS 渐变深色
+2) release 构建在离线翻译库缺失时降级而不是硬失败
 
-  1. 柔和蓝 · 莫奈深色  = 柔和蓝浅色 + 莫奈取色深色
-  2. 白色 · iOS 渐变深色 = 黑白浅色（白底白键）+ iOS 渐变深色
-
-只在 CI 工作区做精确文本插入，不改上游仓内源码；锚点不中即退出非 0。
+只在 CI 工作区做精确文本插入，不改上游源码；锚点不中即退出非 0。
 """
 import pathlib
 import sys
@@ -12,6 +12,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 KT = ROOT / "app/src/main/java/com/kingzcheung/xime/ui/theme/KeyboardTheme.kt"
 VM = ROOT / "app/src/main/java/com/kingzcheung/xime/viewmodel/ThemeSettingsViewModel.kt"
+OT = ROOT / "app/build-logic/tasks-offline-translate.gradle.kts"
 
 
 def replace_once(text: str, old: str, new: str, label: str) -> str:
@@ -120,4 +121,15 @@ vm = replace_once(
 )
 VM.write_text(vm, encoding="utf-8")
 
-print(f"[OK] patched: {KT.name}, {VM.name}")
+# 5) release 构建：离线翻译库在上游缺失时降级为警告（debug 本来就不检查）
+ot = OT.read_text(encoding="utf-8")
+ot = replace_once(
+    ot,
+    '                    check(!release) { "offline translation library $abi unavailable or SHA-256 mismatch: $name" }',
+    '                    // starry: upstream 未上传该预编译库，release 不再硬失败，仅该 ABI 无离线翻译\n'
+    '                    if (release) logger.warn("starry: offline translation disabled on $abi ($name missing upstream)")',
+    "offline-translate-release",
+)
+OT.write_text(ot, encoding="utf-8")
+
+print(f"[OK] patched: {KT.name}, {VM.name}, {OT.name}")

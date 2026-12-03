@@ -80,6 +80,19 @@ jobs:
       - name: Download native deps (ONNX Runtime)
         run: ./gradlew downloadOnnx --no-daemon
 
+      - name: Recover offline translate lib from upstream APK
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          TAG=$(gh release list --repo Cyletix/CyIME --limit 40 --json tagName,isPrerelease --jq '[.[] | select(.isPrerelease==false)][0].tagName')
+          echo "upstream release: $TAG"
+          mkdir -p /tmp/up .codex-artifacts/offline-translate/libs/arm64-v8a
+          gh release download "$TAG" --repo Cyletix/CyIME --pattern "*arm64*.apk" --dir /tmp/up
+          unzip -o -j /tmp/up/*.apk "lib/arm64-v8a/libcytranslate.so" -d .codex-artifacts/offline-translate/libs/arm64-v8a/
+          sha256sum .codex-artifacts/offline-translate/libs/arm64-v8a/libcytranslate.so
+
       - name: Cache CMake build
         uses: actions/cache@v6
         with:
