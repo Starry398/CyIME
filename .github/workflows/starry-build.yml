@@ -4,16 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       upstream_ref:
-        description: 'Upstream tag or commit to build from'
-        required: true
-        default: '1.15.109'
+        description: 'Upstream tag / commit (leave empty = latest stable release)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
 
 env:
   UPSTREAM_REPO: https://github.com/Cyletix/CyIME.git
-  UPSTREAM_REF: ${{ inputs.upstream_ref || '1.15.109' }}
 
 jobs:
   build:
@@ -26,7 +25,27 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Resolve upstream ref
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_REF: ${{ inputs.upstream_ref }}
+        run: |
+          REF="$INPUT_REF"
+          if [ -z "$REF" ]; then
+            REF=$(gh release list --repo Cyletix/CyIME --limit 60 --json tagName,isPrerelease,isDraft \
+              --jq '[.[] | select(.isPrerelease==false and .isDraft==false)][0].tagName')
+          fi
+          if [ -z "$REF" ] || [ "$REF" = "null" ]; then
+            echo "::error::could not resolve upstream release tag"
+            exit 1
+          fi
+          echo "resolved upstream ref: $REF"
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+
       - name: Switch to upstream release
+        env:
+          UPSTREAM_REF: ${{ steps.resolve.outputs.ref }}
         run: |
           cp -r starry /tmp/starry_keep
           git remote add upstream "$UPSTREAM_REPO" 2>/dev/null || true
@@ -36,8 +55,8 @@ jobs:
           git submodule update --init --recursive --depth=1
           mkdir -p starry
           cp -r /tmp/starry_keep/. starry/
-          echo "base: $(git rev-parse --short HEAD) $(git describe --tags --always 2>/dev/null || true)"
-          ls starry
+          echo "base: $(git rev-parse --short HEAD)"
+          grep -m1 'versionName' app/build.gradle.kts || true
 
       - name: Apply starry patch
         run: python3 starry/apply.py
@@ -105,16 +124,11 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_REF: ${{ steps.resolve.outputs.ref }}
         run: |
           set -e
-          TAG="$UPSTREAM_REF"
-          case "$TAG" in
-            v*|[0-9]*) ;;
-            *) TAG=$(gh release list --repo Cyletix/CyIME --limit 40 --json tagName,isPrerelease --jq '[.[] | select(.isPrerelease==false)][0].tagName') ;;
-          esac
-          echo "upstream release: $TAG"
           mkdir -p /tmp/up .codex-artifacts/offline-translate/libs/arm64-v8a
-          gh release download "$TAG" --repo Cyletix/CyIME --pattern "*arm64*.apk" --dir /tmp/up
+          gh release download "$UPSTREAM_REF" --repo Cyletix/CyIME --pattern "*arm64*.apk" --dir /tmp/up
           unzip -o -j /tmp/up/*.apk "lib/arm64-v8a/libcytranslate.so" -d .codex-artifacts/offline-translate/libs/arm64-v8a/
           sha256sum .codex-artifacts/offline-translate/libs/arm64-v8a/libcytranslate.so
 
@@ -147,8 +161,9 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_REF: ${{ steps.resolve.outputs.ref }}
         run: |
           TAG="starry-$UPSTREAM_REF-$(date -u +%Y%m%d-%H%M)"
           gh release create "$TAG" app/build/outputs/apk/release/*.apk \
             --title "CyIME $UPSTREAM_REF Starry ($TAG)" \
-            --notes "Base: upstream $UPSTREAM_REF. Themes: +柔和蓝·莫奈深色, +白色·iOS 渐变深色 (white half uses 黑白 light). Release build, arm64 only, fork key."
+            --notes "Base: upstream $UPSTREAM_REF. Themes: +柔和蓝·莫奈深色, +白色·iOS 深色（纯黑底）. Release build, arm64 only, fork key."
