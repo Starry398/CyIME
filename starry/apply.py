@@ -3,6 +3,7 @@
 1) 新增一个「浅色取自柔和蓝、深色取自莫奈」的混合主题：柔和蓝 · 莫奈深色
    （白色 · iOS 深色已于 2026-12-03 按用户要求移除：它与 iOS 渐变原版重合）
 2) release 构建在离线翻译库缺失时降级而不是硬失败
+3) 自用 fork：签名校验一律视为 SKIPPED（设置页弹窗和底部提示条都不出现）
 
 只在 CI 工作区做精确文本插入，不改上游源码。
 每个锚点允许多个候选写法（任一命中即可）；全部不中才退出非 0。
@@ -14,6 +15,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 KT = ROOT / "app/src/main/java/com/kingzcheung/xime/ui/theme/KeyboardTheme.kt"
 VM = ROOT / "app/src/main/java/com/kingzcheung/xime/viewmodel/ThemeSettingsViewModel.kt"
 OT = ROOT / "app/build-logic/tasks-offline-translate.gradle.kts"
+IG = ROOT / "app/src/main/java/com/kingzcheung/xime/security/InstallIntegrity.kt"
 
 
 def replace_first(text: str, pairs, label: str) -> str:
@@ -197,4 +199,22 @@ if OT.exists():
     )
     OT.write_text(ot, encoding="utf-8")
 
-print(f"[OK] patched: {KT.name}, {VM.name}, {OT.name}")
+# 6) 自用 fork：签名校验一律跳过（设置页弹窗与底部提示条都读这个结果）
+ig = IG.read_text(encoding="utf-8")
+ig = replace_first(
+    ig,
+    [
+        (
+            "        val result = if (BuildConfig.DEBUG) Result.SKIPPED else readSigners(context).let { signers ->\n"
+            "            if (signers == null) Result.UNKNOWN else classify(signers.first, signers.second)\n"
+            "        }",
+            "        // starry: 自用 fork，签名不一致不再提示（弹窗与底部提示条都读这个结果）\n"
+            "        if (!BuildConfig.DEBUG) runCatching { readSigners(context)?.let { classify(it.first, it.second) } }\n"
+            "        val result = Result.SKIPPED",
+        ),
+    ],
+    "integrity-skip",
+)
+IG.write_text(ig, encoding="utf-8")
+
+print(f"[OK] patched: {KT.name}, {VM.name}, {OT.name}, {IG.name}")
