@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Starry 补丁：
 1) 新增两个「浅色取自 A、深色取自 B」的混合主题
-   柔和蓝 · 莫奈深色 / 白色 · iOS 深色（纯黑底，不带渐变）
+   柔和蓝 · 莫奈深色 / 白色 · iOS 深色
+   深色层级与来源主题一致（字母键最亮、功能键次之、底色最深），
+   但来源主题的渐变背景会压成平均纯色，不铺渐变。
 2) release 构建在离线翻译库缺失时降级而不是硬失败
 
 只在 CI 工作区做精确文本插入，不改上游源码。
@@ -73,13 +75,34 @@ kt = replace_first(
 )
 
 # 3) 新增混合主题构造器 + 挂载函数（插在 themes getter 之前；锚点不包含 KDoc 注释行）
-ADDITION = '''    /** 浅色取自 light、深色取自 dark 的混合主题；只覆盖深色字段，浅色原样保留。 */
+ADDITION = '''    /** 浅色取自 light、深色取自 dark 的混合主题。
+     *  深色保留 dark 的键色层级（字母键最亮、功能键次之），
+     *  但渐变色背景压成平均纯色，底色比功能键再深一档。 */
     internal object StarryBlends {
         const val SOFT_BLUE_MONET = "soft_blue_monet_dark"
         const val WHITE_IOS = "white_ios_dark"
 
-        fun build(id: String, name: String, light: KeyboardColorScheme, dark: KeyboardColorScheme): KeyboardColorScheme =
-            light.copy(
+        /** 渐变背景取各色平均值，变一个纯色；非渐变主题直接用自己的深色底。 */
+        private fun flatBackground(dark: KeyboardColorScheme): Color {
+            val config = dark.keyboardBackground
+            if (config?.type != "gradient") return dark.keyboardBgDark
+            val stops = (config.colorsDark ?: config.colors)?.takeIf { it.isNotEmpty() }
+                ?: return dark.keyboardBgDark
+            var r = 0L
+            var g = 0L
+            var b = 0L
+            for (value in stops) {
+                r += (value shr 16) and 0xFF
+                g += (value shr 8) and 0xFF
+                b += value and 0xFF
+            }
+            val n = stops.size.toLong()
+            return Color(0xFF000000 or ((r / n) shl 16) or ((g / n) shl 8) or (b / n))
+        }
+
+        fun build(id: String, name: String, light: KeyboardColorScheme, dark: KeyboardColorScheme): KeyboardColorScheme {
+            val flat = flatBackground(dark)
+            return light.copy(
                 id = id,
                 name = name,
                 specialKeyDark = dark.specialKeyDark,
@@ -88,20 +111,20 @@ ADDITION = '''    /** 浅色取自 light、深色取自 dark 的混合主题；�
                 accentDark = dark.accentDark,
                 primaryDark = dark.primaryDark,
                 primaryContainerDark = dark.primaryContainerDark,
-                surfaceDark = dark.surfaceDark,
-                keyboardBgDark = dark.keyboardBgDark,
+                surfaceDark = flat,
+                keyboardBgDark = flat,
                 keyBgDark = dark.keyBgDark,
-                candidateBarBgDark = dark.candidateBarBgDark,
+                candidateBarBgDark = flat,
                 keyTextColorDark = dark.keyTextColorDark,
                 candidateTextColorDark = dark.candidateTextColorDark,
                 candidateSelectedTextColorDark = dark.candidateSelectedTextColorDark,
                 dividerColorDark = dark.dividerColorDark,
-                // 不把来源主题的背景（iOS 渐变、图片）带过来：深色直接用 keyboardBgDark，
-                // 浅色保持母题原样。白色 · iOS 深色 = 黑白浅色 + 纯黑底/灰键。
+                // 不把来源主题的渐变/图片直接铺上去：底色用 flatBackground 的平均色。
                 keyboardBackground = null,
                 keyBackground = null,
                 candidateBarBackground = null,
             )
+        }
     }
 
     /** 把混合主题紧跟各自的浅色母题；莫奈不存在（Android 12 以下）时只跳过柔和蓝那一个。 */
