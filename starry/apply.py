@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Starry 补丁：
-1) 新增两个「浅色取自 A、深色取自 B」的混合主题
-   柔和蓝 · 莫奈深色 / 白色 · iOS 深色
-   深色层级与来源主题一致（字母键最亮、功能键次之、底色最深），
-   但来源主题的渐变背景会压成平均纯色，不铺渐变。
+1) 新增一个「浅色取自柔和蓝、深色取自莫奈」的混合主题：柔和蓝 · 莫奈深色
+   （白色 · iOS 深色已于 2026-12-03 按用户要求移除：它与 iOS 渐变原版重合）
 2) release 构建在离线翻译库缺失时降级而不是硬失败
 
 只在 CI 工作区做精确文本插入，不改上游源码。
@@ -75,12 +73,9 @@ kt = replace_first(
 )
 
 # 3) 新增混合主题构造器 + 挂载函数（插在 themes getter 之前；锚点不包含 KDoc 注释行）
-ADDITION = '''    /** 浅色取自 light、深色取自 dark 的混合主题。
-     *  深色保留 dark 的键色层级（字母键最亮、功能键次之），
-     *  但渐变色背景压成平均纯色，底色比功能键再深一档。 */
+ADDITION = '''    /** 浅色取自 light、深色取自 dark 的混合主题。渐变背景压成平均纯色。 */
     internal object StarryBlends {
         const val SOFT_BLUE_MONET = "soft_blue_monet_dark"
-        const val WHITE_IOS = "white_ios_dark"
 
         /** 渐变背景取各色平均值，变一个纯色；非渐变主题直接用自己的深色底。 */
         private fun flatBackground(dark: KeyboardColorScheme): Color {
@@ -127,26 +122,16 @@ ADDITION = '''    /** 浅色取自 light、深色取自 dark 的混合主题。
         }
     }
 
-    /** 把混合主题紧跟各自的浅色母题；莫奈不存在（Android 12 以下）时只跳过柔和蓝那一个。 */
+    /** 把混合主题跟在各自的浅色母题后；莫奈不存在（Android 12 以下）时整个跳过。 */
     private fun attachStarryBlends(themes: List<KeyboardColorScheme>): List<KeyboardColorScheme> {
+        val dynamic = themes.firstOrNull { it.isDynamic } ?: return themes
         val result = themes.toMutableList()
-        fun insertAfter(anchorId: String, scheme: KeyboardColorScheme) {
-            result.removeAll { it.id == scheme.id }
-            val at = result.indexOfFirst { it.id == anchorId }.let { if (it < 0) result.size else it + 1 }
-            result.add(at, scheme)
-        }
-        themes.firstOrNull { it.isDynamic }?.let { dynamic ->
-            insertAfter(
-                SoftBlueTheme.ID,
-                StarryBlends.build(StarryBlends.SOFT_BLUE_MONET, "柔和蓝 · 莫奈深色", SoftBlueTheme.create(), dynamic),
-            )
-        }
-        themes.firstOrNull { it.id == TransparentGlassTheme.ID }?.let { ios ->
-            insertAfter(
-                PureBlackTheme.ID,
-                StarryBlends.build(StarryBlends.WHITE_IOS, "白色 · iOS 深色", PureBlackTheme.create(), ios),
-            )
-        }
+        result.removeAll { it.id == StarryBlends.SOFT_BLUE_MONET }
+        val at = result.indexOfFirst { it.id == SoftBlueTheme.ID }.let { if (it < 0) result.size else it + 1 }
+        result.add(
+            at,
+            StarryBlends.build(StarryBlends.SOFT_BLUE_MONET, "柔和蓝 · 莫奈深色", SoftBlueTheme.create(), dynamic),
+        )
         return result
     }
 
@@ -169,7 +154,7 @@ kt = replace_first(
 )
 KT.write_text(kt, encoding="utf-8")
 
-# 4) 设置页主题列表放行两个新主题
+# 4) 设置页主题列表放行新主题
 vm = VM.read_text(encoding="utf-8")
 vm = replace_first(
     vm,
@@ -179,12 +164,11 @@ vm = replace_first(
             ") + com.kingzcheung.xime.ui.theme.TonalThemes.create().map { it.id } +",
             "    com.kingzcheung.xime.ui.theme.SoftBlueTheme.ID,\n"
             "    \"soft_blue_monet_dark\",\n"
-            "    \"white_ios_dark\",\n"
             ") + com.kingzcheung.xime.ui.theme.TonalThemes.create().map { it.id } +",
         ),
         (
             "SoftBlueTheme.ID,\n) + com.kingzcheung.xime.ui.theme.TonalThemes.create().map { it.id } +",
-            "SoftBlueTheme.ID,\n    \"soft_blue_monet_dark\",\n    \"white_ios_dark\",\n"
+            "SoftBlueTheme.ID,\n    \"soft_blue_monet_dark\",\n"
             ") + com.kingzcheung.xime.ui.theme.TonalThemes.create().map { it.id } +",
         ),
     ],
