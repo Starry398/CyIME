@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""Starry 补丁：新增「柔和蓝 · 莫奈深色」主题（浅色柔和蓝，深色取莫奈取色的深色）。
+"""Starry 补丁：在主题列表里新增两个「浅色取自 A、深色取自 B」的混合主题。
 
-不改上游文件结构，只在 CI 工作区里做精确文本插入；apply 失败即退出非 0。
+  1. 柔和蓝 · 莫奈深色  = 柔和蓝浅色 + 莫奈取色深色
+  2. 白色 · iOS 渐变深色 = 黑白浅色（白底白键）+ iOS 渐变深色
+
+只在 CI 工作区做精确文本插入，不改上游仓内源码；锚点不中即退出非 0。
 """
 import pathlib
 import sys
@@ -9,7 +12,6 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 KT = ROOT / "app/src/main/java/com/kingzcheung/xime/ui/theme/KeyboardTheme.kt"
 VM = ROOT / "app/src/main/java/com/kingzcheung/xime/viewmodel/ThemeSettingsViewModel.kt"
-NEW_ID = "soft_blue_monet_dark"
 
 
 def replace_once(text: str, old: str, new: str, label: str) -> str:
@@ -26,7 +28,7 @@ kt = KT.read_text(encoding="utf-8")
 kt = replace_once(
     kt,
     "        val loaded = withDynamicTheme(context, overridden + newThemes)",
-    "        val loaded = attachSoftBlueDynamicDark(withDynamicTheme(context, overridden + newThemes))",
+    "        val loaded = attachStarryBlends(withDynamicTheme(context, overridden + newThemes))",
     "reload-loaded",
 )
 
@@ -34,51 +36,68 @@ kt = replace_once(
 kt = replace_once(
     kt,
     "            themesCache = withImage\n            themesMapCache = withImage.associateBy { it.id }",
-    "            val blended = attachSoftBlueDynamicDark(withImage)\n"
+    "            val blended = attachStarryBlends(withImage)\n"
     "            themesCache = blended\n"
     "            themesMapCache = blended.associateBy { it.id }",
     "refresh-cache",
 )
 
-# 3) 新增合成主题 + 挂载函数（插在 themes getter 之前）
+# 3) 新增混合主题构造器 + 挂载函数（插在 themes getter 之前）
 ANCHOR = (
     "    /** 预计算后的主题列表（组合中读取会订阅缓存重建）。 */\n"
     "    val themes: List<KeyboardColorScheme>\n"
     "        get() = themesCache"
 )
-ADDITION = '''    /** 「柔和蓝 · 莫奈深色」：浅色沿用柔和蓝，深色取当前莫奈取色的深色。 */
-    internal object SoftBlueDynamicDark {
-        const val ID = "soft_blue_monet_dark"
-        const val NAME = "柔和蓝 · 莫奈深色"
+ADDITION = '''    /** 浅色取自 light、深色取自 dark 的混合主题；只覆盖深色字段，浅色原样保留。 */
+    internal object StarryBlends {
+        const val SOFT_BLUE_MONET = "soft_blue_monet_dark"
+        const val WHITE_IOS = "white_ios_dark"
 
-        fun build(dynamic: KeyboardColorScheme) =
-            SoftBlueTheme.create(ID, NAME).copy(
-                specialKeyDark = dynamic.specialKeyDark,
-                enterKeyDark = dynamic.enterKeyDark ?: dynamic.specialKeyDark,
-                specialKeyTextColorDark = dynamic.specialKeyTextColorDark,
-                accentDark = dynamic.accentDark,
-                primaryDark = dynamic.primaryDark,
-                primaryContainerDark = dynamic.primaryContainerDark,
-                surfaceDark = dynamic.surfaceDark,
-                keyboardBgDark = dynamic.keyboardBgDark,
-                keyBgDark = dynamic.keyBgDark,
-                candidateBarBgDark = dynamic.candidateBarBgDark,
-                keyTextColorDark = dynamic.keyTextColorDark,
-                candidateTextColorDark = dynamic.candidateTextColorDark,
-                candidateSelectedTextColorDark = dynamic.candidateSelectedTextColorDark,
-                dividerColorDark = dynamic.dividerColorDark,
-                keyboardBackground = dynamic.keyboardBackground,
-                keyBackground = dynamic.keyBackground,
-                candidateBarBackground = dynamic.candidateBarBackground,
+        fun build(id: String, name: String, light: KeyboardColorScheme, dark: KeyboardColorScheme) =
+            light.copy(
+                id = id,
+                name = name,
+                specialKeyDark = dark.specialKeyDark,
+                enterKeyDark = dark.enterKeyDark ?: dark.specialKeyDark,
+                specialKeyTextColorDark = dark.specialKeyTextColorDark,
+                accentDark = dark.accentDark,
+                primaryDark = dark.primaryDark,
+                primaryContainerDark = dark.primaryContainerDark,
+                surfaceDark = dark.surfaceDark,
+                keyboardBgDark = dark.keyboardBgDark,
+                keyBgDark = dark.keyBgDark,
+                candidateBarBgDark = dark.candidateBarBgDark,
+                keyTextColorDark = dark.keyTextColorDark,
+                candidateTextColorDark = dark.candidateTextColorDark,
+                candidateSelectedTextColorDark = dark.candidateSelectedTextColorDark,
+                dividerColorDark = dark.dividerColorDark,
+                keyboardBackground = dark.keyboardBackground ?: light.keyboardBackground,
+                keyBackground = dark.keyBackground ?: light.keyBackground,
+                candidateBarBackground = dark.candidateBarBackground ?: light.candidateBarBackground,
             )
     }
 
-    /** 把混合主题排在柔和蓝后面；没有莫奈（Android 12 以下）时原样返回。 */
-    private fun attachSoftBlueDynamicDark(themes: List<KeyboardColorScheme>): List<KeyboardColorScheme> {
-        val dynamic = themes.firstOrNull { it.isDynamic } ?: return themes
-        val blend = SoftBlueDynamicDark.build(dynamic)
-        val at = themes.indexOfFirst { it.id == SoftBlueTheme.ID }.let { if (it < 0) themes.size else it + 1 }
-        return themes.filterNot { it.id == blend.id }.toMutableList().also { it.add(at, blend) }
+    /** 把混合主题紧跟各自的浅色母题；莫奈不存在（Android 12 以下）时只跳过柔和蓝那一个。 */
+    private fun attachStarryBlends(themes: List<KeyboardColorScheme>): List<KeyboardColorScheme> {
+        val result = themes.toMutableList()
+        fun insertAfter(anchorId: String, scheme: KeyboardColorScheme) {
+            result.removeAll { it.id == scheme.id }
+            val at = result.indexOfFirst { it.id == anchorId }.let { if (it < 0) result.size else it + 1 }
+            result.add(at, scheme)
+        }
+        themes.firstOrNull { it.isDynamic }?.let { dynamic ->
+            insertAfter(
+                SoftBlueTheme.ID,
+                StarryBlends.build(StarryBlends.SOFT_BLUE_MONET, "柔和蓝 · 莫奈深色", SoftBlueTheme.create(), dynamic),
+            )
+        }
+        themes.firstOrNull { it.id == TransparentGlassTheme.ID }?.let { ios ->
+            insertAfter(
+                PureBlackTheme.ID,
+                StarryBlends.build(StarryBlends.WHITE_IOS, "白色 · iOS 渐变深色", PureBlackTheme.create(), ios),
+            )
+        }
+        return result
     }
 
     /** 预计算后的主题列表（组合中读取会订阅缓存重建）。 */
@@ -87,7 +106,7 @@ ADDITION = '''    /** 「柔和蓝 · 莫奈深色」：浅色沿用柔和蓝，
 kt = replace_once(kt, ANCHOR, ADDITION, "object-insert")
 KT.write_text(kt, encoding="utf-8")
 
-# 4) 设置页主题列表放行新主题
+# 4) 设置页主题列表放行两个新主题
 vm = VM.read_text(encoding="utf-8")
 vm = replace_once(
     vm,
@@ -95,6 +114,7 @@ vm = replace_once(
     ") + com.kingzcheung.xime.ui.theme.TonalThemes.create().map { it.id } +",
     "    com.kingzcheung.xime.ui.theme.SoftBlueTheme.ID,\n"
     "    \"soft_blue_monet_dark\",\n"
+    "    \"white_ios_dark\",\n"
     ") + com.kingzcheung.xime.ui.theme.TonalThemes.create().map { it.id } +",
     "offered-themes",
 )

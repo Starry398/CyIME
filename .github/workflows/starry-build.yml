@@ -1,15 +1,15 @@
-name: Starry Build (debug arm64)
+name: Starry Build (release arm64)
 
 on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
 
     steps:
       - name: Checkout code
@@ -27,6 +27,29 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: gradle
+
+      - name: Ensure fork keystore
+        if: hashFiles('starry/keystore.jks') == ''
+        run: |
+          mkdir -p starry
+          keytool -genkeypair -v -keystore starry/keystore.jks \
+            -alias cyime-starry -keyalg RSA -keysize 2048 -validity 36500 \
+            -storepass starry-fork-2026 -keypass starry-fork-2026 \
+            -dname "CN=CyIME Starry Fork, OU=Personal, O=Starry398, L=CN, ST=CN, C=CN"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f starry/keystore.jks
+          git commit -m "chore: persist fork signing keystore"
+          git push
+
+      - name: Write keystore.properties
+        run: |
+          cat > app/keystore.properties <<'EOF'
+          storeFile=../starry/keystore.jks
+          storePassword=starry-fork-2026
+          keyAlias=cyime-starry
+          keyPassword=starry-fork-2026
+          EOF
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
@@ -71,21 +94,23 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Build debug APK (arm64 only)
+      - name: Build release APK (arm64 only)
         run: |
-          ./gradlew :app:assembleDebug \
+          ./gradlew :app:assembleRelease \
             -I scripts/phone-release-abi.gradle \
             -PcyimeReleaseAbi=arm64-v8a \
             --no-daemon
 
       - name: Show artifacts
         run: |
-          find app/build/outputs/apk/debug -name '*.apk' -type f -exec ls -lh {} \;
-          find app/build/outputs/apk/debug -name '*.apk' -type f -exec sha256sum {} \;
+          find app/build/outputs/apk/release -name '*.apk' -type f -exec ls -lh {} \;
+          find app/build/outputs/apk/release -name '*.apk' -type f -exec sha256sum {} \;
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: cyime-debug-arm64
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="starry-$(date -u +%Y%m%d-%H%M)"
+          gh release create "$TAG" app/build/outputs/apk/release/*.apk \
+            --title "CyIME Starry $TAG" \
+            --notes "Base: upstream 3ec5d6be (1.15.108). Themes: +柔和蓝·莫奈深色, +白色·iOS 渐变深色. Release build, arm64 only, signed with fork key."
