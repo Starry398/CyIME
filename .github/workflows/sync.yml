@@ -83,19 +83,23 @@ jobs:
       - name: Write signing config
         if: steps.resolve.outputs.skip == 'false'
         env:
-          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
-          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.KEY_PASS }}
+          KS_B64: ${{ secrets.KEYSTORE }}
+          KS_STORE_PASS: ${{ secrets.STORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KS_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          B64=$(printf '%s' "$KEYSTORE_B64" | tr -d '\r\n')
-          if [ -z "$B64" ]; then echo "::error::KEYSTORE_B64 secret is empty"; exit 1; fi
+          B64=$(printf '%s' "$KS_B64" | tr -d '\r\n')
+          if [ -z "$B64" ]; then echo "::error::secret KEYSTORE (base64 of the .jks) is empty"; exit 1; fi
+          if [ -z "$KS_STORE_PASS" ] || [ -z "$KS_ALIAS" ] || [ -z "$KS_KEY_PASS" ]; then
+            echo "::error::one of STORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD is empty"
+            exit 1
+          fi
           printf 'keyBase64=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
-            "$B64" "$KEYSTORE_PASS" "$KEY_ALIAS" "$KEY_PASS" > app/keystore.properties
+            "$B64" "$KS_STORE_PASS" "$KS_ALIAS" "$KS_KEY_PASS" > app/keystore.properties
           mkdir -p app/build
           printf '%s' "$B64" | base64 -d > app/build/starry-check.jks
-          keytool -list -keystore app/build/starry-check.jks -storepass "$KEYSTORE_PASS" -alias "$KEY_ALIAS"
+          keytool -list -keystore app/build/starry-check.jks -storepass "$KS_STORE_PASS" -alias "$KS_ALIAS"
           rm -f app/build/starry-check.jks
 
       - name: Setup Android SDK
