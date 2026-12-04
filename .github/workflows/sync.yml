@@ -160,14 +160,8 @@ jobs:
           DEST=.codex-artifacts/offline-translate/libs/arm64-v8a
           mkdir -p "$DEST"
 
-          # 1) 仓库自带的预编译库（可选）
-          if [ ! -f "$DEST/libcytranslate.so" ] && [ -f starry/prebuilt/libcytranslate-arm64-v8a.so ]; then
-            echo "using repo prebuilt libcytranslate.so"
-            cp starry/prebuilt/libcytranslate-arm64-v8a.so "$DEST/libcytranslate.so"
-          fi
-
-          # 2) 缓存未命中则从「本次要构建的那一版」上游轻量 APK 里抠
-          #    不比对固定 SHA：so 跟版本走，上游换引擎我们自动跟随。
+          # 缓存未命中则从「本次要构建的那一版」上游轻量 APK 里抠。
+          # 不比对上游源码里的 SHA-256：APK 里的 .so 已 strip，hash 必然不同。
           if [ ! -f "$DEST/libcytranslate.so" ]; then
             echo "::group::extract libcytranslate.so from upstream $UPSTREAM_REF apk"
             URL=$(gh release view "$UPSTREAM_REF" --repo Cyletix/CyIME --json assets \
@@ -184,7 +178,7 @@ jobs:
             echo "::endgroup::"
           fi
 
-          # 3) 健全性检查：确实是 arm64 ELF 且大小像个正经 so
+          # 健全性检查：确实是 arm64 ELF 且大小像正经 so
           [ -f "$DEST/libcytranslate.so" ] || { echo "::error::libcytranslate.so not found"; exit 1; }
           SIZE=$(stat -c%s "$DEST/libcytranslate.so")
           echo "size: $SIZE bytes"
@@ -231,7 +225,7 @@ jobs:
             echo "::error::libcytranslate.so missing from the built APK - refusing to publish"
             exit 1
           }
-          unzip -p "$APK" 'lib/arm64-v8a/libcytranslate.so' | sha256sum
+          unzip -p "$APK" 'lib/arm64-v8a/libcytranslate.so' | wc -c
 
       - name: Show artifacts
         if: steps.resolve.outputs.skip == 'false'
@@ -244,14 +238,22 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.resolve.outputs.ref }}
-          FORCE: ${{ inputs.force }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if [ "$FORCE" = "true" ] && gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "force: deleting existing release and tag $TAG"
+          # 先删旧 release（连 tag 一起）
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "removing existing release $TAG"
             gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
           fi
+          # fork 里从上游复制来的同名 tag 也要删（它指向上游 commit）
+          if git ls-remote --tags origin "refs/tags/$TAG" | grep -q "refs/tags/$TAG$"; then
+            echo "removing inherited tag $TAG"
+            git push origin ":refs/tags/$TAG"
+          fi
+          # 按本仓库的 commit 建 tag + release
           gh release create "$TAG" app/build/outputs/apk/release/*.apk \
             --repo "$GITHUB_REPOSITORY" \
+            --target "$TARGET_SHA" \
             --title "$TAG" \
             --notes "同步上游 CyIME $TAG。仅 arm64-v8a，Starry fork（安装身份 com.cyletix.cyime.starry，可与官方版共存）。自用主题：柔和蓝 · 莫奈深色。"

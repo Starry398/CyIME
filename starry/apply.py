@@ -200,6 +200,48 @@ if OT.exists():
         ],
         "offline-translate-release",
     )
+
+    # 5b) 允许接受「从上游 APK 里抠出来」的 so。
+    #     上游 release APK 里的 .so 已被 AGP strip，字节和构建时原版不同，
+    #     所以 hash 一定对不上：只在 hash 匹配失败时退而接受一个像 ELF 的本地文件。
+    ot = replace_first(
+        ot,
+        [
+            (
+                'fun offlineTranslateDownload(url: String, target: File, what: String) {',
+                'fun isElfLibrary(file: File): Boolean {\n'
+                '    if (!file.isFile || file.length() < 200_000L) return false\n'
+                '    return runCatching {\n'
+                '        file.inputStream().use { input ->\n'
+                '            val header = ByteArray(4)\n'
+                '            input.read(header) == 4 &&\n'
+                '                header[0] == 0x7f.toByte() && header[1] == 0x45.toByte() &&\n'
+                '                header[2] == 0x4c.toByte() && header[3] == 0x46.toByte()\n'
+                '        }\n'
+                '    }.getOrDefault(false)\n'
+                '}\n'
+                '\n'
+                'fun offlineTranslateDownload(url: String, target: File, what: String) {',
+            ),
+        ],
+        "offline-translate-elf-helper",
+    )
+    ot = replace_first(
+        ot,
+        [
+            (
+                '            val local = localDirs.flatMap { listOf(File(it, "$abi/libcytranslate.so"), File(it, name)) }\n'
+                '                .firstOrNull { it.isFile && offlineTranslateSha256(it) == hash }',
+                '            // starry: 从上游 release APK 抠出的 .so 已被 AGP strip，SHA-256 与上游原版不同；\n'
+                '            // hash 匹配失败时接受任意像 ELF 的本地文件（仅本 fork 自建包使用）。\n'
+                '            val candidates = localDirs.flatMap { listOf(File(it, "$abi/libcytranslate.so"), File(it, name)) }\n'
+                '                .filter { it.isFile }\n'
+                '            val local = candidates.firstOrNull { offlineTranslateSha256(it) == hash }\n'
+                '                ?: candidates.firstOrNull { isElfLibrary(it) }',
+            ),
+        ],
+        "offline-translate-local-fallback",
+    )
     OT.write_text(ot, encoding="utf-8")
 
 # 6) 自用 fork：签名校验一律跳过（设置页弹窗与底部提示条都读这个结果）
