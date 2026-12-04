@@ -7,6 +7,11 @@ on:
         description: 'Upstream tag / commit (leave empty = latest stable release)'
         required: false
         default: ''
+      force:
+        description: 'Rebuild even if this release already exists (deletes and recreates it)'
+        type: boolean
+        required: false
+        default: false
   schedule:
     # 每周一 08:00 北京时间（UTC 00:00）
     - cron: '0 0 * * 1'
@@ -16,6 +21,7 @@ permissions:
 
 env:
   UPSTREAM_REPO: https://github.com/Cyletix/CyIME.git
+  TRANSLATE_SO_SHA: fbc9172835c1d860f146685d1e77b79e11cc2e4f2aa6c027a9e8023c88a23f55
 
 jobs:
   build:
@@ -33,6 +39,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_REF: ${{ inputs.upstream_ref }}
+          FORCE: ${{ inputs.force }}
         run: |
           REF="$INPUT_REF"
           if [ -z "$REF" ]; then
@@ -45,8 +52,8 @@ jobs:
           fi
           echo "resolved upstream ref: $REF"
           echo "ref=$REF" >> "$GITHUB_OUTPUT"
-          if gh release view "$REF" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "release $REF already published here, skipping build"
+          if [ "$FORCE" != "true" ] && gh release view "$REF" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $REF already published here, skipping build (use force=true to rebuild)"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -136,18 +143,51 @@ jobs:
         if: steps.resolve.outputs.skip == 'false'
         run: ./gradlew downloadOnnx --no-daemon
 
-      - name: Recover offline translate lib from upstream APK
+      - name: Provide offline translate library
         if: steps.resolve.outputs.skip == 'false'
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           UPSTREAM_REF: ${{ steps.resolve.outputs.ref }}
         run: |
-          set -e
-          mkdir -p /tmp/up .codex-artifacts/offline-translate/libs/arm64-v8a
-          gh release download "$UPSTREAM_REF" --repo Cyletix/CyIME --pattern "*arm64*.apk" --dir /tmp/up
-          unzip -o -j /tmp/up/*.apk "lib/arm64-v8a/libcytranslate.so" -d .codex-artifacts/offline-translate/libs/arm64-v8a/
-          sha256sum .codex-artifacts/offline-translate/libs/arm64-v8a/libcytranslate.so
+          set -euo pipefail
+          DEST=.codex-artifacts/offline-translate/libs/arm64-v8a
+          mkdir -p "$DEST"
+          SHA="$TRANSLATE_SO_SHA"
+
+          # 1) 仓库自带的预编译库优先（如果哪天放了）
+          if [ -f starry/prebuilt/libcytranslate-arm64-v8a.so ]; then
+            echo "using repo prebuilt libcytranslate.so"
+            cp starry/prebuilt/libcytranslate-arm64-v8a.so "$DEST/libcytranslate.so"
+          fi
+
+          need_fetch=true
+          if [ -f "$DEST/libcytranslate.so" ] && [ "$(sha256sum "$DEST/libcytranslate.so" | cut -d' ' -f1)" = "$SHA" ]; then
+            need_fetch=false
+          fi
+
+          # 2) 从上游轻量 arm64 APK 里抠（严格排除 -full-）
+          if [ "$need_fetch" = true ]; then
+            echo "::group::extract libcytranslate.so from upstream $UPSTREAM_REF apk"
+            URL=$(gh release view "$UPSTREAM_REF" --repo Cyletix/CyIME --json assets \
+              --jq '[.assets[] | select(.name|endswith("-arm64-v8a.apk")) | select((.name|test("-full-"))|not)][0].url')
+            if [ -z "$URL" ] || [ "$URL" = "null" ]; then
+              echo "::error::no lightweight arm64 apk among assets of $UPSTREAM_REF"
+              exit 1
+            fi
+            echo "asset: $URL"
+            mkdir -p /tmp/up
+            gh api "$URL" -H "Accept: application/octet-stream" > /tmp/up/upstream.apk
+            ls -lh /tmp/up/upstream.apk
+            unzip -o -j /tmp/up/upstream.apk "lib/arm64-v8a/libcytranslate.so" -d "$DEST"
+            echo "::endgroup::"
+          fi
+
+          # 3) 硬校验：对不上就红，绝不发出没有离线翻译的包
+          echo "$SHA  $DEST/libcytranslate.so" | sha256sum -c - || {
+            echo "::error::libcytranslate.so checksum mismatch - refusing to publish"
+            exit 1
+          }
+          ls -l "$DEST"
 
       - name: Cache CMake build
         if: steps.resolve.outputs.skip == 'false'
@@ -173,18 +213,35 @@ jobs:
             -PcyimeReleaseAbi=arm64-v8a \
             --no-daemon
 
+      - name: Verify offline translation inside the APK
+        if: steps.resolve.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          APK=$(find app/build/outputs/apk/release -name '*.apk' -type f | head -1)
+          echo "apk: $APK"
+          unzip -l "$APK" | grep 'lib/arm64-v8a/libcytranslate.so' || {
+            echo "::error::libcytranslate.so missing from the built APK"
+            exit 1
+          }
+
       - name: Show artifacts
         if: steps.resolve.outputs.skip == 'false'
         run: |
-          find app/build/outputs/apk/release -name '*.apk' -type f -exec ls -lh {} \;
-          find app/build/outputs/apk/release -name '*.apk' -type f -exec sha256sum {} \;
+          ls -lh app/build/outputs/apk/release/*.apk
+          sha256sum app/build/outputs/apk/release/*.apk
 
       - name: Publish release
         if: steps.resolve.outputs.skip == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.resolve.outputs.ref }}
+          FORCE: ${{ inputs.force }}
         run: |
+          set -euo pipefail
+          if [ "$FORCE" = "true" ] && gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "force: deleting existing release and tag $TAG"
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+          fi
           gh release create "$TAG" app/build/outputs/apk/release/*.apk \
             --repo "$GITHUB_REPOSITORY" \
             --title "$TAG" \
