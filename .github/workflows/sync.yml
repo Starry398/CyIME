@@ -21,7 +21,6 @@ permissions:
 
 env:
   UPSTREAM_REPO: https://github.com/Cyletix/CyIME.git
-  TRANSLATE_SO_SHA: fbc9172835c1d860f146685d1e77b79e11cc2e4f2aa6c027a9e8023c88a23f55
 
 jobs:
   build:
@@ -143,6 +142,14 @@ jobs:
         if: steps.resolve.outputs.skip == 'false'
         run: ./gradlew downloadOnnx --no-daemon
 
+      # 缓存抠出来的离线翻译库：同一上游版本只拖一次 74MB APK
+      - name: Cache offline translate lib
+        if: steps.resolve.outputs.skip == 'false'
+        uses: actions/cache@v6
+        with:
+          path: .codex-artifacts/offline-translate/libs
+          key: translate-lib-${{ runner.os }}-${{ steps.resolve.outputs.ref }}
+
       - name: Provide offline translate library
         if: steps.resolve.outputs.skip == 'false'
         env:
@@ -152,21 +159,16 @@ jobs:
           set -euo pipefail
           DEST=.codex-artifacts/offline-translate/libs/arm64-v8a
           mkdir -p "$DEST"
-          SHA="$TRANSLATE_SO_SHA"
 
-          # 1) 仓库自带的预编译库优先（如果哪天放了）
-          if [ -f starry/prebuilt/libcytranslate-arm64-v8a.so ]; then
+          # 1) 仓库自带的预编译库（可选）
+          if [ ! -f "$DEST/libcytranslate.so" ] && [ -f starry/prebuilt/libcytranslate-arm64-v8a.so ]; then
             echo "using repo prebuilt libcytranslate.so"
             cp starry/prebuilt/libcytranslate-arm64-v8a.so "$DEST/libcytranslate.so"
           fi
 
-          need_fetch=true
-          if [ -f "$DEST/libcytranslate.so" ] && [ "$(sha256sum "$DEST/libcytranslate.so" | cut -d' ' -f1)" = "$SHA" ]; then
-            need_fetch=false
-          fi
-
-          # 2) 从上游轻量 arm64 APK 里抠（严格排除 -full-）
-          if [ "$need_fetch" = true ]; then
+          # 2) 缓存未命中则从「本次要构建的那一版」上游轻量 APK 里抠
+          #    不比对固定 SHA：so 跟版本走，上游换引擎我们自动跟随。
+          if [ ! -f "$DEST/libcytranslate.so" ]; then
             echo "::group::extract libcytranslate.so from upstream $UPSTREAM_REF apk"
             URL=$(gh release view "$UPSTREAM_REF" --repo Cyletix/CyIME --json assets \
               --jq '[.assets[] | select(.name|endswith("-arm64-v8a.apk")) | select((.name|test("-full-"))|not)][0].url')
@@ -182,11 +184,17 @@ jobs:
             echo "::endgroup::"
           fi
 
-          # 3) 硬校验：对不上就红，绝不发出没有离线翻译的包
-          echo "$SHA  $DEST/libcytranslate.so" | sha256sum -c - || {
-            echo "::error::libcytranslate.so checksum mismatch - refusing to publish"
+          # 3) 健全性检查：确实是 arm64 ELF 且大小像个正经 so
+          [ -f "$DEST/libcytranslate.so" ] || { echo "::error::libcytranslate.so not found"; exit 1; }
+          SIZE=$(stat -c%s "$DEST/libcytranslate.so")
+          echo "size: $SIZE bytes"
+          if [ "$SIZE" -lt 200000 ]; then
+            echo "::error::libcytranslate.so suspiciously small ($SIZE bytes)"
             exit 1
-          }
+          fi
+          head -c 4 "$DEST/libcytranslate.so" | od -An -tx1 | tr -d ' \n' | grep -q '^7f454c46$' \
+            || { echo "::error::libcytranslate.so is not an ELF file"; exit 1; }
+          echo "sha256: $(sha256sum "$DEST/libcytranslate.so" | cut -d' ' -f1)"
           ls -l "$DEST"
 
       - name: Cache CMake build
@@ -220,9 +228,10 @@ jobs:
           APK=$(find app/build/outputs/apk/release -name '*.apk' -type f | head -1)
           echo "apk: $APK"
           unzip -l "$APK" | grep 'lib/arm64-v8a/libcytranslate.so' || {
-            echo "::error::libcytranslate.so missing from the built APK"
+            echo "::error::libcytranslate.so missing from the built APK - refusing to publish"
             exit 1
           }
+          unzip -p "$APK" 'lib/arm64-v8a/libcytranslate.so' | sha256sum
 
       - name: Show artifacts
         if: steps.resolve.outputs.skip == 'false'
