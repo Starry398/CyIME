@@ -4,6 +4,7 @@
    （白色 · iOS 深色已于 2026-12-03 按用户要求移除：它与 iOS 渐变原版重合）
 2) release 构建在离线翻译库缺失时降级而不是硬失败
 3) 自用 fork：签名校验一律视为 SKIPPED（设置页弹窗和底部提示条都不出现）
+4) 安装身份加 .starry 后缀（与官方版共存），检查更新指向本仓库 Release
 
 只在 CI 工作区做精确文本插入，不改上游源码。
 每个锚点允许多个候选写法（任一命中即可）；全部不中才退出非 0。
@@ -16,6 +17,8 @@ KT = ROOT / "app/src/main/java/com/kingzcheung/xime/ui/theme/KeyboardTheme.kt"
 VM = ROOT / "app/src/main/java/com/kingzcheung/xime/viewmodel/ThemeSettingsViewModel.kt"
 OT = ROOT / "app/build-logic/tasks-offline-translate.gradle.kts"
 IG = ROOT / "app/src/main/java/com/kingzcheung/xime/security/InstallIntegrity.kt"
+BD = ROOT / "app/build.gradle.kts"
+AU = ROOT / "app/src/main/java/com/kingzcheung/xime/update/AppUpdateCatalog.kt"
 
 
 def replace_first(text: str, pairs, label: str) -> str:
@@ -217,4 +220,49 @@ ig = replace_first(
 )
 IG.write_text(ig, encoding="utf-8")
 
-print(f"[OK] patched: {KT.name}, {VM.name}, {OT.name}, {IG.name}")
+# 7) 安装身份加 .starry 后缀：可与官方版共存；namespace 保持 com.kingzcheung.xime，源码不动
+bd = BD.read_text(encoding="utf-8")
+bd = replace_first(
+    bd,
+    [
+        (
+            '        applicationId = "com.cyletix.cyime"',
+            '        // starry: 与官方版共存，安装身份加后缀；namespace 保持 com.kingzcheung.xime\n'
+            '        applicationId = "com.cyletix.cyime.starry"',
+        ),
+    ],
+    "application-id",
+)
+BD.write_text(bd, encoding="utf-8")
+
+# 8) 检查更新指向本仓库：否则会下载上游官方包，装出来是第二个官方 CyIME
+au = AU.read_text(encoding="utf-8")
+OWNER_HITS = au.count("Cyletix/CyIME")
+if OWNER_HITS != 3:
+    print(f"[FAIL] anchor 'update-owner': expected 3 occurrences of Cyletix/CyIME, got {OWNER_HITS}")
+    sys.exit(1)
+au = au.replace("Cyletix/CyIME", "Starry398/CyIME")
+# 魔搭副本是上游包，国内也直接读本仓库 Release
+au = replace_first(
+    au,
+    [
+        (
+            'const val MODELSCOPE_RELEASES = DownloadMirrors.CYIME_MODELSCOPE + "app/releases.json"',
+            'const val MODELSCOPE_RELEASES = RELEASES_API',
+        ),
+    ],
+    "update-modelscope-releases",
+)
+au = replace_first(
+    au,
+    [
+        (
+            'const val MODELSCOPE_PAGE = "https://www.modelscope.cn/models/Cyletix/cyime-model/files"',
+            'const val MODELSCOPE_PAGE = RELEASES_PAGE',
+        ),
+    ],
+    "update-modelscope-page",
+)
+AU.write_text(au, encoding="utf-8")
+
+print(f"[OK] patched: {KT.name}, {VM.name}, {OT.name}, {IG.name}, {BD.name}, {AU.name}")
