@@ -210,9 +210,13 @@ jobs:
       - name: Build release APK (arm64 only)
         if: steps.resolve.outputs.skip == 'false'
         run: |
+          # starry: 1.16 新增的 checkCharacterCoverage 要 .gradle/bundled-model-cache/ochwpro/char_index.json
+          # （只有 scripts/prepare-bundled-models.py 下载手写模型时才生成）。本 fork 不打包模型，
+          # 且该任务只做缺字检查、不产出任何进包资源，跳过它不影响词库/笔画/仓颉的生成。
           ./gradlew :app:assembleRelease \
             -I scripts/phone-release-abi.gradle \
             -PcyimeReleaseAbi=arm64-v8a \
+            -x checkCharacterCoverage \
             --no-daemon
 
       - name: Verify offline translation inside the APK
